@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>GIS Project</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
+
+<style>
+    html, body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        font-family: Arial, Helvetica, sans-serif;
+    }
+    #map {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        right: 0;
+    }
+    #status {
+        position: absolute;
+        top: 10px;
+        left: 50px;
+        z-index: 1000;
+        background: white;
+        padding: 6px 12px;
+        border-radius: 4px;
+        box-shadow: 0 1px 5px rgba(0,0,0,0.4);
+        font-size: 13px;
+        display: none;
+    }
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+<div id="status"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+<script>
+    const map = L.map('map').setView([0, 0], 2);
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+        maxZoom: 19
+    }).addTo(map);
+
+    const drawnItems = new L.FeatureGroup();
+    map.addLayer(drawnItems);
+
+    const drawControl = new L.Control.Draw({
+        draw: {
+            marker: true,
+            polyline: true,
+            polygon: true,
+            rectangle: false,
+            circle: false,
+            circlemarker: false
+        },
+        edit: {
+            featureGroup: drawnItems
+        }
+    });
+    map.addControl(drawControl);
+
+    function showStatus(message) {
+        const el = document.getElementById('status');
+        el.textContent = message;
+        el.style.display = 'block';
+        setTimeout(() => { el.style.display = 'none'; }, 3000);
+    }
+
+    function typeFromLayer(layer) {
+        if (layer instanceof L.Marker) return 'Point';
+        if (layer instanceof L.Polygon) return 'Polygon';
+        if (layer instanceof L.Polyline) return 'LineString';
+        return 'Unknown';
+    }
+
+    async function saveFeature(layer, type) {
+        const name = window.prompt('Name this feature:', '');
+        if (name === null) {
+            drawnItems.removeLayer(layer);
+            return;
+        }
+
+        const geojson = layer.toGeoJSON();
+
+        try {
+            const res = await fetch('/api/features', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    name: name || 'Untitled',
+                    type: type,
+                    geometry: geojson.geometry
+                })
+            });
+
+            if (!res.ok) throw new Error('Save failed');
+
+            const saved = await res.json();
+            layer.bindPopup(`<b>${saved.name}</b><br>${saved.type}`);
+            showStatus('Feature saved');
+        } catch (err) {
+            console.error(err);
+            showStatus('Error saving feature');
+            drawnItems.removeLayer(layer);
+        }
+    }
+
+    map.on(L.Draw.Event.CREATED, function (event) {
+        const layer = event.layer;
+        const type = typeFromLayer(layer);
+        drawnItems.addLayer(layer);
+        saveFeature(layer, type);
+    });
+
+    function layerFromGeometry(geometry) {
+        if (geometry.type === 'Point') {
+            const [lng, lat] = geometry.coordinates;
+            return L.marker([lat, lng]);
+        }
+        return L.geoJSON(geometry);
+    }
+
+    async function loadFeatures() {
+        try {
+            const res = await fetch('/api/features');
+            if (!res.ok) throw new Error('Load failed');
+            const features = await res.json();
+
+            const bounds = [];
+
+            features.forEach(f => {
+                if (!f.geometry) return;
+                const geometry = JSON.parse(f.geometry);
+                const layer = layerFromGeometry(geometry);
+                layer.bindPopup(`<b>${f.name || 'Untitled'}</b><br>${f.type || ''}`);
+                drawnItems.addLayer(layer);
+
+                if (layer.getBounds) {
+                    bounds.push(layer.getBounds());
+                } else if (layer.getLatLng) {
+                    bounds.push(L.latLngBounds(layer.getLatLng(), layer.getLatLng()));
+                }
+            });
+
+            if (bounds.length) {
+                let combined = bounds[0];
+                bounds.slice(1).forEach(b => { combined = combined.extend(b); });
+                map.fitBounds(combined, { padding: [40, 40] });
+            }
+        } catch (err) {
+            console.error(err);
+            showStatus('Error loading features');
+        }
+    }
+
+    loadFeatures();
+</script>
+
+</body>
+</html>
